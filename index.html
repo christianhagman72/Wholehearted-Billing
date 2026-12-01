@@ -148,18 +148,9 @@ textarea.form-input{resize:none;min-height:70px}
 .info-box strong{color:var(--purple)}
 .amount-preview{background:var(--bg3);border-radius:10px;padding:11px 13px;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center}
 .date-group-header{padding:6px 14px;font-size:11px;font-weight:700;color:var(--text2);background:var(--bg);text-transform:uppercase;letter-spacing:.5px;border-bottom:1px solid var(--border)}
-#print-root{display:none}
-@media print{
-  html,body{height:auto!important;overflow:visible!important;background:#fff!important}
-  body.printing>*:not(#print-root){display:none!important}
-  body.printing #print-root{display:block!important}
-  @page{margin:10mm 12mm;size:A4}
-  body{-webkit-print-color-adjust:exact;print-color-adjust:exact}
-}
 </style>
 </head>
 <body>
-<div id="print-root"></div>
 <div id="sync-status">✓ Synced</div>
 <div id="app">
   <div class="topbar">
@@ -240,7 +231,7 @@ textarea.form-input{resize:none;min-height:70px}
   <!-- INVOICE -->
   <div class="page" id="page-invoice">
     <div class="section-title">Create Invoice</div>
-    <div class="info-box"><strong>💡</strong> Fill in details below, pick which dates to include, then tap Print / Save as PDF.</div>
+    <div class="info-box"><strong>💡</strong> Fill in details below, pick which dates to include, then tap Save as PDF.</div>
     <div class="card" style="padding:14px">
       <div class="section-title" style="font-size:14px;margin-bottom:10px">📄 Invoice Details</div>
       <div class="form-group"><label class="form-label">Invoice number</label><input class="form-input" type="text" id="inv-number" placeholder="e.g. INV-001"/></div>
@@ -283,7 +274,7 @@ textarea.form-input{resize:none;min-height:70px}
       </div>
     </div>
     <button class="action-btn" onclick="previewInvoice()">👁 Preview entries</button>
-    <button class="action-btn" onclick="generatePDF()" style="background:var(--purple);color:white;border-color:var(--purple)">🖨 Print / Save as PDF</button>
+    <button class="action-btn" onclick="generatePDF()" style="background:var(--purple);color:white;border-color:var(--purple)">📄 Save as PDF</button>
   </div>
 
   <!-- EXPENSES -->
@@ -1245,109 +1236,181 @@ function previewInvoice(){
 }
 
 // ── Generate PDF ──────────────────────────────────────────────────────
-function generatePDF(){
+// Builds a real PDF file (no print dialog, no libraries), then hands it to the
+// iPhone share sheet (Save to Files / Print / Mail) or downloads it elsewhere.
+function buildInvoicePDF(meta,entries,total){
+  const W=595.28,H=841.89,M=40,CW=W-2*M;
+  const TEAL=[0.102,0.42,0.42],TEAL_LT=[0.91,0.957,0.957],GRAY=[0.33,0.33,0.33],LGRAY=[0.47,0.47,0.47],
+        DARK=[0.1,0.1,0.1],PURPLE=[0.486,0.227,0.929],WHITE=[1,1,1],RULE=[0.9,0.9,0.9],SOFTW=[0.86,0.93,0.93];
+  const cv=document.createElement('canvas').getContext('2d');
+  const SPECIAL={'€':0x80,'…':0x85,'‘':0x91,'’':0x92,'“':0x93,'”':0x94,'•':0x95,'–':0x96,'—':0x97};
+  function enc(str){
+    let o='';
+    for(const ch of String(str)){
+      const c=ch.codePointAt(0);
+      let b;
+      if(c<128&&c>=32) b=c; else if(c>=160&&c<=255) b=c; else if(SPECIAL[ch]) b=SPECIAL[ch]; else b=63;
+      const chr=String.fromCharCode(b);
+      o+=(chr==='\\'||chr==='('||chr===')')?'\\'+chr:chr;
+    }
+    return o;
+  }
+  const tw=(str,size,bold)=>{ cv.font=(bold?'bold ':'')+size+'px Helvetica, Arial, sans-serif'; return cv.measureText(str).width; };
+  function wrap(str,size,bold,maxW){
+    maxW=maxW*0.97; const out=[];
+    String(str==null?'':str).split(/\r?\n/).forEach(par=>{
+      const words=par.split(/\s+/).filter(Boolean);
+      if(!words.length){ out.push(''); return; }
+      let line='';
+      words.forEach(w=>{
+        while(w&&tw(w,size,bold)>maxW){
+          let cut=w.length; while(cut>1&&tw(w.slice(0,cut),size,bold)>maxW) cut--;
+          if(line){ out.push(line); line=''; }
+          out.push(w.slice(0,cut)); w=w.slice(cut);
+        }
+        if(!w) return;
+        const t=line?line+' '+w:w;
+        if(tw(t,size,bold)<=maxW) line=t; else { out.push(line); line=w; }
+      });
+      if(line) out.push(line);
+    });
+    return out;
+  }
+  const col=c=>c.map(v=>v.toFixed(3)).join(' ');
+  let pages=[[]], ops=pages[0], y=M;
+  const newPage=()=>{ ops=[]; pages.push(ops); y=M; };
+  function text(str,x,yBase,size,bold,color,align){
+    str=String(str==null?'':str); if(!str) return;
+    const px=align==='right'?x-tw(str,size,bold):x;
+    ops.push(`BT /${bold?'F2':'F1'} ${size} Tf ${col(color)} rg ${px.toFixed(2)} ${(H-yBase).toFixed(2)} Td (${enc(str)}) Tj ET`);
+  }
+  const rect=(x,yTop,w,h,color)=>ops.push(`${col(color)} rg ${x.toFixed(2)} ${(H-yTop-h).toFixed(2)} ${w.toFixed(2)} ${h.toFixed(2)} re f`);
+  const hline=(x1,x2,yTop,wd,color)=>ops.push(`${wd} w ${col(color)} RG ${x1.toFixed(2)} ${(H-yTop).toFixed(2)} m ${x2.toFixed(2)} ${(H-yTop).toFixed(2)} l S`);
+  const fd=iso=>iso?fmtDate(iso):'';
+  const fmtShort=iso=>new Date(iso+'T12:00:00').toLocaleDateString('en-GB',{day:'2-digit',month:'2-digit',year:'2-digit'});
+  const pv=meta.provider, cl=meta.client;
+
+  // ── Header ──
+  let yl=M;
+  text(pv.company,M,yl+16,16,true,TEAL); yl+=21;
+  if(pv.companyNumber){ text('Company No: '+pv.companyNumber,M,yl+8,8,false,LGRAY); yl+=12; }
+  const leftLines=[pv.name,...(pv.address?pv.address.split('\n'):[]),pv.email,pv.phone].filter(Boolean);
+  leftLines.forEach(l=>wrap(l,9,false,300).forEach(w=>{ text(w,M,yl+9,9,false,GRAY); yl+=12; }));
+  let yr=M;
+  text('INVOICE',W-M,yr+24,24,true,TEAL,'right'); yr+=31;
+  text(meta.number,W-M,yr+10,10,true,DARK,'right'); yr+=15;
+  text('Date: '+fd(meta.date),W-M,yr+9,9,false,GRAY,'right'); yr+=13;
+  text('Due: '+fd(meta.due),W-M,yr+9,9,false,GRAY,'right'); yr+=13;
+  if(meta.period){ text('Period: '+meta.period,W-M,yr+9,9,false,GRAY,'right'); yr+=13; }
+  y=Math.max(yl,yr)+8;
+  hline(M,W-M,y,2.5,TEAL); y+=16;
+
+  // ── Bill to ──
+  const billLines=[];
+  if(cl.company) billLines.push([cl.company,true]);
+  if(cl.name) billLines.push([cl.name,false]);
+  if(cl.address) cl.address.split('\n').forEach(l=>billLines.push([l,false]));
+  if(cl.email) billLines.push([cl.email,false]);
+  const billH=12+12+billLines.length*13+6;
+  rect(M,y,CW,billH,TEAL_LT);
+  text('BILL TO',M+14,y+17,7,true,TEAL);
+  billLines.forEach((l,i)=>text(l[0],M+14,y+31+i*13,10,l[1],DARK));
+  y+=billH+16;
+
+  // ── Table ──
+  const cols=[50,243,65,92,64], xs=[]; let ax=M; cols.forEach(c=>{ xs.push(ax); ax+=c; });
+  const PAD=5;
+  function tableHeader(){
+    rect(M,y,CW,20,TEAL);
+    ['DATE','DESCRIPTION','STUDENT','DETAIL','AMOUNT'].forEach((l,i)=>{
+      if(i===4) text(l,xs[i]+cols[i]-PAD,y+13,7.5,true,WHITE,'right'); else text(l,xs[i]+PAD,y+13,7.5,true,WHITE);
+    });
+    y+=20;
+  }
+  tableHeader();
+  entries.forEach(e=>{
+    const dL=wrap(e.serviceName||e.description||'Entry',9,true,cols[1]-2*PAD);
+    const nL=e.notes?wrap(e.notes,7.5,false,cols[1]-2*PAD):[];
+    const sL=wrap(e.studentName||'',8.5,false,cols[2]-2*PAD);
+    const tL=wrap(entryDetail(e),8.5,false,cols[3]-2*PAD);
+    const h=Math.max(dL.length*12+nL.length*10,sL.length*12,tL.length*12,12)+12;
+    if(y+h>H-M-24){ newPage(); tableHeader(); }
+    const base=y+6;
+    text(fmtShort(e.date),xs[0]+PAD,base+8,7.5,false,GRAY);
+    dL.forEach((l,i)=>text(l,xs[1]+PAD,base+9+i*12,9,true,DARK));
+    nL.forEach((l,i)=>text(l,xs[1]+PAD,base+dL.length*12+7+i*10,7.5,false,LGRAY));
+    sL.forEach((l,i)=>text(l,xs[2]+PAD,base+9+i*12,8.5,false,PURPLE));
+    tL.forEach((l,i)=>text(l,xs[3]+PAD,base+9+i*12,8.5,false,DARK));
+    text(fmt(e.amount),xs[4]+cols[4]-PAD,base+9,9,true,DARK,'right');
+    y+=h; hline(M,W-M,y,0.5,RULE);
+  });
+  if(y+30>H-M-24) newPage();
+  rect(M,y,CW,30,TEAL_LT);
+  text('Total',xs[4]-PAD,y+19,11,true,TEAL,'right');
+  text(fmt(total),xs[4]+cols[4]-PAD,y+19,12,true,TEAL,'right');
+  y+=30+18;
+
+  // ── Payment block ──
+  const hasPay=!!(pv.bank||pv.bankAccount);
+  const sub=[hasPay?null:meta.number,pv.company,pv.companyNumber?'Co. No: '+pv.companyNumber:null,hasPay?pv.name:null,hasPay?pv.email:null].filter(Boolean).join('  ·  ');
+  const subL=wrap(sub,8.5,false,CW-28);
+  const payRow=hasPay?wrap([pv.bank?'Bank: '+pv.bank:'',pv.bankAccount?'Account: '+pv.bankAccount:'','Due: '+fd(meta.due)].filter(Boolean).join('  ·  '),9,true,CW-28):[];
+  const payH=14+(hasPay?14:0)+payRow.length*13+subL.length*12+6;
+  if(y+payH>H-M-24) newPage();
+  rect(M,y,CW,payH,TEAL);
+  let py=y+16;
+  if(hasPay){ text('Payment Details',M+14,py,9.5,true,WHITE); py+=14; payRow.forEach(l=>{ text(l,M+14,py,9,true,WHITE); py+=13; }); }
+  subL.forEach(l=>{ text(l,M+14,py,8.5,false,SOFTW); py+=12; });
+
+  // ── Page numbers ──
+  if(pages.length>1) pages.forEach((pg,i)=>{ ops=pg; text(`Page ${i+1} of ${pages.length}`,W/2-24,H-20,8,false,LGRAY); });
+
+  // ── Assemble PDF ──
+  const n=pages.length, objs=[];
+  objs[1]='<< /Type /Catalog /Pages 2 0 R >>';
+  objs[2]=`<< /Type /Pages /Kids [${pages.map((_,i)=>(6+2*i)+' 0 R').join(' ')}] /Count ${n} >>`;
+  objs[3]='<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>';
+  objs[4]='<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>';
+  objs[5]=`<< /Title (${enc(meta.number)}) /Producer (WE Billing) >>`;
+  pages.forEach((pg,i)=>{
+    const c=7+2*i, pgId=6+2*i, stream=pg.join('\n');
+    objs[c]=`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`;
+    objs[pgId]=`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W} ${H}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${c} 0 R >>`;
+  });
+  const last=objs.length-1;
+  let out='%PDF-1.4\n'; const off=[];
+  for(let id=1;id<=last;id++){ off[id]=out.length; out+=`${id} 0 obj\n${objs[id]}\nendobj\n`; }
+  const xref=out.length;
+  out+=`xref\n0 ${last+1}\n0000000000 65535 f \n`;
+  for(let id=1;id<=last;id++) out+=String(off[id]).padStart(10,'0')+' 00000 n \n';
+  out+=`trailer\n<< /Size ${last+1} /Root 1 0 R /Info 5 0 R >>\nstartxref\n${xref}\n%%EOF`;
+  const bytes=new Uint8Array(out.length);
+  for(let i=0;i<out.length;i++) bytes[i]=out.charCodeAt(i)&255;
+  return bytes;
+}
+
+async function generatePDF(){
   const entries=getInvoiceEntries(), meta=getInvoiceMeta();
   if(!entries.length){ alert('No entries to invoice.'); return; }
   const total=entries.reduce((s,e)=>s+e.amount,0);
-  const fmtShort=iso=>new Date(iso+'T12:00:00').toLocaleDateString('en-GB',{day:'2-digit',month:'2-digit',year:'2-digit'});
-  const rows=entries.map((e,i)=>{ const d=entryDetail(e); return `<tr style="background:${i%2===0?'#fff':'#f8fffe'}"><td>${fmtShort(e.date)}</td><td><strong>${e.serviceName||e.description||'Entry'}</strong>${e.notes?'<br><small style="color:#777">'+e.notes+'</small>':''}</td><td style="color:#7c3aed">${e.studentName||''}</td><td>${d}</td><td style="text-align:right;font-weight:600">${fmt(e.amount)}</td></tr>`; }).join('');
-
-  const hasPayment = !!(meta.provider.bank||meta.provider.bankAccount);
-  const paymentSection = hasPayment ? `
-    <div class="payment-block">
-      <div class="pb-title">Payment Details</div>
-      <div class="pb-row">${meta.provider.bank?`<span>Bank: <strong>${meta.provider.bank}</strong></span>`:''} ${meta.provider.bankAccount?`<span>Account: <strong>${meta.provider.bankAccount}</strong></span>`:''} <span>Due: <strong>${fmtDate(meta.due)}</strong></span></div>
-      <div class="pb-sub">${meta.provider.company}${meta.provider.companyNumber?' &nbsp;·&nbsp; Co. No: '+meta.provider.companyNumber:''} &nbsp;·&nbsp; ${meta.provider.name}${meta.provider.email?' &nbsp;·&nbsp; '+meta.provider.email:''}</div>
-    </div>` : `
-    <div class="payment-block">
-      <div class="pb-sub">${meta.number} &nbsp;·&nbsp; ${meta.provider.company}${meta.provider.companyNumber?' &nbsp;·&nbsp; Co. No: '+meta.provider.companyNumber:''}</div>
-    </div>`;
-
-  const css=`
-  #print-root{font-family:-apple-system,'Helvetica Neue',Arial,sans-serif;color:#1a1a1a;font-size:12px;background:#fff}
-  #print-root *{box-sizing:border-box;margin:0;padding:0}
-  #print-root .page-wrap{padding:16mm 16mm 12mm;max-width:210mm;margin:0 auto}
-  #print-root .header{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:20px;padding-bottom:12px;border-bottom:3px solid #1a6b6b}
-  #print-root .company{color:#1a6b6b;font-size:18px;font-weight:700;margin-bottom:3px}
-  #print-root .provider-details p{font-size:11px;color:#555;margin-top:2px;line-height:1.4}
-  #print-root .inv-title{text-align:right}
-  #print-root .inv-title h1{font-size:28px;font-weight:800;color:#1a6b6b;letter-spacing:-1px}
-  #print-root .inv-title p{font-size:11px;color:#555;margin-top:3px}
-  #print-root .bill-to{background:#e8f4f4;border-radius:6px;padding:10px 14px;margin-bottom:18px}
-  #print-root .bill-to h3{font-size:9px;text-transform:uppercase;letter-spacing:1px;color:#1a6b6b;margin-bottom:5px;font-weight:700}
-  #print-root .bill-to p{font-size:12px;color:#1a1a1a;margin-top:2px}
-  #print-root table{width:100%;border-collapse:collapse;table-layout:fixed}
-  #print-root thead tr{background:#1a6b6b;color:white}
-  #print-root th{padding:7px 8px;text-align:left;font-size:10px;text-transform:uppercase;letter-spacing:.4px;font-weight:600;overflow:hidden}
-  #print-root th:last-child{text-align:right}
-  #print-root td{padding:7px 8px;border-bottom:1px solid #eee;font-size:11px;vertical-align:top;overflow-wrap:break-word;word-wrap:break-word}
-  #print-root td:last-child{text-align:right;white-space:nowrap}
-  #print-root td:first-child{font-size:9px;color:#555;word-break:break-all}
-  #print-root .total-row{background:#e8f4f4}
-  #print-root .total-row td{font-size:13px;font-weight:700;color:#1a6b6b;padding:10px 8px;border:none}
-  #print-root .payment-block{margin-top:20px;background:#1a6b6b;color:white;border-radius:6px;padding:10px 14px;font-size:10px}
-  #print-root .pb-title{font-weight:700;font-size:11px;margin-bottom:4px}
-  #print-root .pb-row{display:flex;gap:20px;flex-wrap:wrap;margin-bottom:3px}
-  #print-root .pb-sub{font-size:10px;opacity:.85}
-  @media print{
-    #print-root .page-wrap{padding:0}
-    #print-root thead{display:table-header-group}
-    #print-root tr{page-break-inside:avoid}
-    #print-root .payment-block{page-break-inside:avoid}
-  }`;
-
-  const markup=`<div class="page-wrap">
-    <div class="header">
-      <div class="provider-details">
-        <div class="company">${meta.provider.company}</div>
-        ${meta.provider.companyNumber?`<p style="font-size:10px;color:#888">Company No: ${meta.provider.companyNumber}</p>`:''}
-        <p>${meta.provider.name}</p>
-        ${meta.provider.address?meta.provider.address.split('\n').map(l=>`<p>${l}</p>`).join(''):''}
-        ${meta.provider.email?`<p>${meta.provider.email}</p>`:''}
-        ${meta.provider.phone?`<p>${meta.provider.phone}</p>`:''}
-      </div>
-      <div class="inv-title">
-        <h1>INVOICE</h1>
-        <p><strong>${meta.number}</strong></p>
-        <p>Date: ${fmtDate(meta.date)}</p>
-        <p>Due: ${fmtDate(meta.due)}</p>
-        ${meta.period?`<p>Period: ${meta.period}</p>`:''}
-      </div>
-    </div>
-    <div class="bill-to">
-      <h3>Bill To</h3>
-      ${meta.client.company?`<p><strong>${meta.client.company}</strong></p>`:''}
-      ${meta.client.name?`<p>${meta.client.name}</p>`:''}
-      ${meta.client.address?meta.client.address.split('\n').map(l=>`<p>${l}</p>`).join(''):''}
-      ${meta.client.email?`<p>${meta.client.email}</p>`:''}
-    </div>
-    <table>
-      <colgroup><col style="width:9%"/><col style="width:51%"/><col style="width:13%"/><col style="width:15%"/><col style="width:12%"/></colgroup>
-      <thead><tr><th>Date</th><th>Description</th><th>Student</th><th>Detail</th><th style="text-align:right">Amount</th></tr></thead>
-      <tbody>${rows}</tbody>
-      <tfoot><tr class="total-row"><td colspan="4" style="text-align:right">Total</td><td>${fmt(total)}</td></tr></tfoot>
-    </table>
-    ${paymentSection}
-  </div>`;
-
-  // Print from the page itself. The old hidden zero-size iframe / blob-URL route is
-  // unreliable (blank or silent no-op on iOS and in home-screen apps), so the invoice is
-  // rendered into #print-root and the print stylesheet hides everything else.
-  const root=document.getElementById('print-root');
-  root.innerHTML='<style>'+css+'</style>'+markup;
-  const oldTitle=document.title;
-  document.title=meta.number;           // browsers use the title as the saved PDF filename
-  document.body.classList.add('printing');
-  let cleaned=false;
-  const cleanup=()=>{
-    if(cleaned) return; cleaned=true;
-    document.body.classList.remove('printing');
-    document.title=oldTitle;
-    window.removeEventListener('afterprint',cleanup);
-  };
-  window.addEventListener('afterprint',cleanup);
-  setTimeout(()=>{ window.print(); },150);
-  setTimeout(cleanup,120000);           // fallback where afterprint never fires
+  let bytes;
+  try{ bytes=buildInvoicePDF(meta,entries,total); }
+  catch(err){ alert('Could not build the PDF: '+err.message); return; }
+  const fname=(meta.number||'invoice').replace(/[^\w.\- ]+/g,'_')+'.pdf';
+  const blob=new Blob([bytes],{type:'application/pdf'});
+  // iPhone / home-screen app: share sheet (Save to Files, Print, Mail, AirDrop).
+  // share() must be the first await so the tap still counts as a user gesture.
+  try{
+    const file=new File([blob],fname,{type:'application/pdf'});
+    if(navigator.canShare&&navigator.canShare({files:[file]})){
+      await navigator.share({files:[file],title:meta.number});
+      return;
+    }
+  }catch(err){ if(err&&err.name==='AbortError') return; /* otherwise fall back to download */ }
+  const url=URL.createObjectURL(blob);
+  const a=document.createElement('a'); a.href=url; a.download=fname;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),60000);
 }
 
 let currentExpFilter='all';
