@@ -10,7 +10,6 @@
 <link rel="manifest" href="manifest.json"/>
 <link rel="apple-touch-icon" href="icon.svg"/>
 <title>Wholehearted Education Billing</title>
-<script src="https://unpkg.com/docx@8.5.0/build/index.umd.js"></script>
 <script type="module">
   import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js';
   import { getFirestore, collection, doc, setDoc, deleteDoc, onSnapshot } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js';
@@ -149,9 +148,18 @@ textarea.form-input{resize:none;min-height:70px}
 .info-box strong{color:var(--purple)}
 .amount-preview{background:var(--bg3);border-radius:10px;padding:11px 13px;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center}
 .date-group-header{padding:6px 14px;font-size:11px;font-weight:700;color:var(--text2);background:var(--bg);text-transform:uppercase;letter-spacing:.5px;border-bottom:1px solid var(--border)}
+#print-root{display:none}
+@media print{
+  html,body{height:auto!important;overflow:visible!important;background:#fff!important}
+  body.printing>*:not(#print-root){display:none!important}
+  body.printing #print-root{display:block!important}
+  @page{margin:10mm 12mm;size:A4}
+  body{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+}
 </style>
 </head>
 <body>
+<div id="print-root"></div>
 <div id="sync-status">✓ Synced</div>
 <div id="app">
   <div class="topbar">
@@ -232,7 +240,7 @@ textarea.form-input{resize:none;min-height:70px}
   <!-- INVOICE -->
   <div class="page" id="page-invoice">
     <div class="section-title">Create Invoice</div>
-    <div class="info-box"><strong>💡</strong> Fill in details below then tap Generate to download a Word doc or print to PDF.</div>
+    <div class="info-box"><strong>💡</strong> Fill in details below, pick which dates to include, then tap Print / Save as PDF.</div>
     <div class="card" style="padding:14px">
       <div class="section-title" style="font-size:14px;margin-bottom:10px">📄 Invoice Details</div>
       <div class="form-group"><label class="form-label">Invoice number</label><input class="form-input" type="text" id="inv-number" placeholder="e.g. INV-001"/></div>
@@ -246,7 +254,12 @@ textarea.form-input{resize:none;min-height:70px}
           <option value="all">All entries</option>
           <option value="week">This week</option>
           <option value="month">This month</option>
+          <option value="custom">Custom date range…</option>
         </select>
+      </div>
+      <div class="form-row" id="inv-range-row" style="display:none">
+        <div class="form-group"><label class="form-label">From</label><input class="form-input" type="date" id="inv-from" onchange="onInvFilterChange()"/></div>
+        <div class="form-group"><label class="form-label">To (inclusive)</label><input class="form-input" type="date" id="inv-to" onchange="onInvFilterChange()"/></div>
       </div>
     </div>
     <div class="card" style="padding:14px">
@@ -270,7 +283,6 @@ textarea.form-input{resize:none;min-height:70px}
       </div>
     </div>
     <button class="action-btn" onclick="previewInvoice()">👁 Preview entries</button>
-    <button class="action-btn" onclick="generateDocx()" style="background:var(--blue);color:white;border-color:var(--blue)">📄 Download Word (.docx)</button>
     <button class="action-btn" onclick="generatePDF()" style="background:var(--purple);color:white;border-color:var(--purple)">🖨 Print / Save as PDF</button>
   </div>
 
@@ -1161,20 +1173,36 @@ function populateInvFilter(){
   });
   // Rebuild options keeping static ones, then sorted months newest first
   const sortedYMs=Object.keys(months).sort((a,b)=>b.localeCompare(a));
-  sel.innerHTML='<option value="all">All entries</option><option value="week">This week</option><option value="month">This month</option>'
+  sel.innerHTML='<option value="all">All entries</option><option value="week">This week</option><option value="month">This month</option><option value="custom">Custom date range…</option>'
     +sortedYMs.map(ym=>`<option value="ym:${ym}">${months[ym]}</option>`).join('');
   // Restore previous selection if still valid
   if([...sel.options].some(o=>o.value===cur)) sel.value=cur;
 }
 
 function onInvFilterChange(){
-  // Auto-fill period field when a specific month is chosen
   const val=document.getElementById('inv-filter').value;
+  const row=document.getElementById('inv-range-row');
+  row.style.display=(val==='custom')?'grid':'none';
+  // Any change invalidates a preview that is already on screen
+  document.getElementById('inv-preview-box').style.display='none';
   if(val.startsWith('ym:')){
     const ym=val.slice(3);
     const d=new Date(ym+'-01T12:00:00');
     document.getElementById('inv-period').value=d.toLocaleDateString('en-GB',{month:'long',year:'numeric'});
+  } else if(val==='custom'){
+    const fromEl=document.getElementById('inv-from'), toEl=document.getElementById('inv-to');
+    if(!fromEl.value && !toEl.value){ fromEl.value=today().slice(0,8)+'01'; toEl.value=today(); }
+    const {from,to}=getInvRange();
+    if(from&&to) document.getElementById('inv-period').value=fmtDate(from)+' – '+fmtDate(to);
   }
+}
+
+// Returns {from,to} as YYYY-MM-DD strings, swapped if entered the wrong way round
+function getInvRange(){
+  const fromEl=document.getElementById('inv-from'), toEl=document.getElementById('inv-to');
+  let from=fromEl.value, to=toEl.value;
+  if(from&&to&&from>to){ [from,to]=[to,from]; fromEl.value=from; toEl.value=to; }
+  return {from,to};
 }
 
 function getInvoiceEntries(){
@@ -1183,6 +1211,10 @@ function getInvoiceEntries(){
   if(val.startsWith('ym:')){
     const ym=val.slice(3); // e.g. "2026-09"
     entries=getEntries().filter(e=>e.date&&e.date.startsWith(ym));
+  } else if(val==='custom'){
+    // Entry dates are plain YYYY-MM-DD strings, so string comparison is timezone-safe and inclusive
+    const {from,to}=getInvRange();
+    entries=getEntries().filter(e=>e.date&&(!from||e.date>=from)&&(!to||e.date<=to));
   } else {
     entries=filteredEntries(val);
   }
@@ -1212,58 +1244,6 @@ function previewInvoice(){
   box.style.display='block';
 }
 
-// ── Generate Word ─────────────────────────────────────────────────────
-async function generateDocx(){
-  const entries=getInvoiceEntries(), meta=getInvoiceMeta();
-  if(!entries.length){ alert('No entries to invoice.'); return; }
-  if(typeof docx==='undefined'){ alert('docx library not loaded. Check internet connection.'); return; }
-  const { Document,Packer,Paragraph,Table,TableRow,TableCell,TextRun,AlignmentType,WidthType,BorderStyle,ShadingType }=docx;
-  const total=entries.reduce((s,e)=>s+e.amount,0);
-  const TEAL='1a6b6b',TEAL_LIGHT='e8f4f4',GRAY='555555',LIGHT='f7f7f7';
-  function txt(text,opts={}){ return new TextRun({text:String(text),bold:opts.bold,color:opts.color,size:opts.size||22,font:'Calibri'}); }
-  function para(runs,opts={}){ return new Paragraph({children:Array.isArray(runs)?runs:[runs],alignment:opts.align||AlignmentType.LEFT,spacing:{before:opts.before||0,after:opts.after||80}}); }
-  function cell(children,opts={}){ return new TableCell({children:Array.isArray(children)?children:[children],width:{size:opts.width||2500,type:WidthType.DXA},shading:opts.shade?{type:ShadingType.CLEAR,fill:opts.shade}:undefined,margins:{top:80,bottom:80,left:100,right:100}}); }
-  const noBorder={top:{style:BorderStyle.NONE},bottom:{style:BorderStyle.NONE},left:{style:BorderStyle.NONE},right:{style:BorderStyle.NONE},insideH:{style:BorderStyle.NONE},insideV:{style:BorderStyle.NONE}};
-  const headerRows=[new TableRow({children:[
-    cell([para([txt(meta.provider.company,{bold:true,size:28,color:TEAL})],{after:40}),...(meta.provider.companyNumber?[para([txt('Company No: '+meta.provider.companyNumber,{size:16,color:'888888'})],{after:20})]:[ ]),para([txt(meta.provider.name,{size:20,color:GRAY})],{after:20}),...(meta.provider.address?meta.provider.address.split('\n').map(l=>para([txt(l,{size:18,color:GRAY})],{after:0})):[]),para([txt(meta.provider.email||'',{size:18,color:GRAY})],{after:0}),para([txt(meta.provider.phone||'',{size:18,color:GRAY})],{after:0})],{width:5000}),
-    cell([para([txt('INVOICE',{bold:true,size:48,color:TEAL})],{align:AlignmentType.RIGHT,after:40}),para([txt(meta.number,{size:22,color:GRAY})],{align:AlignmentType.RIGHT,after:20}),para([txt('Date: '+fmtDate(meta.date),{size:18,color:GRAY})],{align:AlignmentType.RIGHT,after:0}),para([txt('Due: '+fmtDate(meta.due),{size:18,color:GRAY})],{align:AlignmentType.RIGHT,after:0}),...(meta.period?[para([txt('Period: '+meta.period,{size:18,color:GRAY})],{align:AlignmentType.RIGHT,after:0})]:[])],{width:5000}),
-  ]})];
-  const clientRows=[
-    new TableRow({children:[cell([para([txt('Bill To',{bold:true,size:18,color:'ffffff'})],{after:0})],{width:10000,shade:TEAL})]}),
-    new TableRow({children:[cell([para([txt(meta.client.company||'',{bold:true,size:22})],{after:20}),para([txt(meta.client.name||'',{size:20,color:GRAY})],{after:0}),...(meta.client.address?meta.client.address.split('\n').map(l=>para([txt(l,{size:18,color:GRAY})],{after:0})):[]),...(meta.client.email?[para([txt(meta.client.email,{size:18,color:GRAY})],{after:0})]:[])],{width:10000})]})
-  ];
-  const lineHeader=new TableRow({children:[
-    cell([para([txt('Date',{bold:true,size:18,color:'ffffff'})],{after:0})],{width:1400,shade:TEAL}),
-    cell([para([txt('Description',{bold:true,size:18,color:'ffffff'})],{after:0})],{width:3800,shade:TEAL}),
-    cell([para([txt('Student',{bold:true,size:18,color:'ffffff'})],{after:0})],{width:1800,shade:TEAL}),
-    cell([para([txt('Detail',{bold:true,size:18,color:'ffffff'})],{after:0})],{width:1600,shade:TEAL}),
-    cell([para([txt('Amount',{bold:true,size:18,color:'ffffff'})],{align:AlignmentType.RIGHT,after:0})],{width:1400,shade:TEAL}),
-  ]});
-  const lineRows=entries.map((e,i)=>{ const shade=i%2===0?'ffffff':LIGHT; const d=entryDetail(e); return new TableRow({children:[
-    cell([para([txt(fmtDate(e.date),{size:18,color:GRAY})],{after:0})],{width:1400,shade}),
-    cell([para([txt(e.serviceName||e.description||'Entry',{size:20})],{after:e.notes?20:0}),...(e.notes?[para([txt(e.notes,{size:16,color:GRAY})],{after:0})]:[])],{width:3800,shade}),
-    cell([para([txt(e.studentName||'',{size:18,color:GRAY})],{after:0})],{width:1800,shade}),
-    cell([para([txt(d,{size:18,color:GRAY})],{after:0})],{width:1600,shade}),
-    cell([para([txt(fmt(e.amount),{size:20,bold:true})],{align:AlignmentType.RIGHT,after:0})],{width:1400,shade}),
-  ]}); });
-  const totalRow=new TableRow({children:[
-    cell([para([txt('')],{after:0})],{width:8600,shade:TEAL_LIGHT}),
-    cell([para([txt('TOTAL',{bold:true,size:20,color:TEAL})],{align:AlignmentType.RIGHT,after:0})],{width:1000,shade:TEAL_LIGHT}),
-    cell([para([txt(fmt(total),{bold:true,size:24,color:TEAL})],{align:AlignmentType.RIGHT,after:0})],{width:1400,shade:TEAL_LIGHT}),
-  ]});
-  const paymentSection=[para([txt('')],{before:200,after:0}),para([txt('Payment Details',{bold:true,size:22,color:TEAL})],{after:80}),...(meta.provider.bank?[para([txt(`Bank: ${meta.provider.bank}`,{size:20,color:GRAY})],{after:40})]:[]),...(meta.provider.bankAccount?[para([txt(`Account: ${meta.provider.bankAccount}`,{size:20,color:GRAY})],{after:40})]:[]),para([txt(`Payment due by ${fmtDate(meta.due)}. Thank you for your business.`,{size:20,color:GRAY})],{after:0})];
-  const document2=new Document({sections:[{properties:{},children:[
-    new Table({rows:headerRows,width:{size:10000,type:WidthType.DXA},borders:noBorder}),
-    para([txt('')],{before:200,after:200}),
-    new Table({rows:clientRows,width:{size:10000,type:WidthType.DXA},borders:noBorder}),
-    para([txt('')],{before:200,after:200}),
-    new Table({rows:[lineHeader,...lineRows,totalRow],width:{size:10000,type:WidthType.DXA},columnWidths:[1400,3800,1800,1600,1400],borders:noBorder}),
-    ...paymentSection,
-  ]}]});
-  const blob=await Packer.toBlob(document2);
-  const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=`${meta.number}.docx`; a.click();
-}
-
 // ── Generate PDF ──────────────────────────────────────────────────────
 function generatePDF(){
   const entries=getInvoiceEntries(), meta=getInvoiceMeta();
@@ -1283,42 +1263,40 @@ function generatePDF(){
       <div class="pb-sub">${meta.number} &nbsp;·&nbsp; ${meta.provider.company}${meta.provider.companyNumber?' &nbsp;·&nbsp; Co. No: '+meta.provider.companyNumber:''}</div>
     </div>`;
 
-  const html=`<!DOCTYPE html><html><head><meta charset="UTF-8"/><title>${meta.number}</title><style>
-  *{box-sizing:border-box;margin:0;padding:0}
-  body{font-family:-apple-system,'Helvetica Neue',Arial,sans-serif;color:#1a1a1a;font-size:12px;background:#fff}
-  .page-wrap{padding:16mm 16mm 12mm;max-width:210mm;margin:0 auto}
-  .header{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:20px;padding-bottom:12px;border-bottom:3px solid #1a6b6b}
-  .company{color:#1a6b6b;font-size:18px;font-weight:700;margin-bottom:3px}
-  .provider-details p{font-size:11px;color:#555;margin-top:2px;line-height:1.4}
-  .inv-title{text-align:right}
-  .inv-title h1{font-size:28px;font-weight:800;color:#1a6b6b;letter-spacing:-1px}
-  .inv-title p{font-size:11px;color:#555;margin-top:3px}
-  .bill-to{background:#e8f4f4;border-radius:6px;padding:10px 14px;margin-bottom:18px}
-  .bill-to h3{font-size:9px;text-transform:uppercase;letter-spacing:1px;color:#1a6b6b;margin-bottom:5px;font-weight:700}
-  .bill-to p{font-size:12px;color:#1a1a1a;margin-top:2px}
-  table{width:100%;border-collapse:collapse;table-layout:fixed}
-  thead tr{background:#1a6b6b;color:white}
-  th{padding:7px 8px;text-align:left;font-size:10px;text-transform:uppercase;letter-spacing:.4px;font-weight:600;overflow:hidden}
-  th:last-child{text-align:right}
-  td{padding:7px 8px;border-bottom:1px solid #eee;font-size:11px;vertical-align:top;overflow-wrap:break-word;word-wrap:break-word}
-  td:last-child{text-align:right;white-space:nowrap}
-  td:first-child{font-size:9px;color:#555;word-break:break-all}
-  .total-row{background:#e8f4f4}
-  .total-row td{font-size:13px;font-weight:700;color:#1a6b6b;padding:10px 8px;border:none}
-  .payment-block{margin-top:20px;background:#1a6b6b;color:white;border-radius:6px;padding:10px 14px;font-size:10px}
-  .pb-title{font-weight:700;font-size:11px;margin-bottom:4px}
-  .pb-row{display:flex;gap:20px;flex-wrap:wrap;margin-bottom:3px}
-  .pb-sub{font-size:10px;opacity:.85}
+  const css=`
+  #print-root{font-family:-apple-system,'Helvetica Neue',Arial,sans-serif;color:#1a1a1a;font-size:12px;background:#fff}
+  #print-root *{box-sizing:border-box;margin:0;padding:0}
+  #print-root .page-wrap{padding:16mm 16mm 12mm;max-width:210mm;margin:0 auto}
+  #print-root .header{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:20px;padding-bottom:12px;border-bottom:3px solid #1a6b6b}
+  #print-root .company{color:#1a6b6b;font-size:18px;font-weight:700;margin-bottom:3px}
+  #print-root .provider-details p{font-size:11px;color:#555;margin-top:2px;line-height:1.4}
+  #print-root .inv-title{text-align:right}
+  #print-root .inv-title h1{font-size:28px;font-weight:800;color:#1a6b6b;letter-spacing:-1px}
+  #print-root .inv-title p{font-size:11px;color:#555;margin-top:3px}
+  #print-root .bill-to{background:#e8f4f4;border-radius:6px;padding:10px 14px;margin-bottom:18px}
+  #print-root .bill-to h3{font-size:9px;text-transform:uppercase;letter-spacing:1px;color:#1a6b6b;margin-bottom:5px;font-weight:700}
+  #print-root .bill-to p{font-size:12px;color:#1a1a1a;margin-top:2px}
+  #print-root table{width:100%;border-collapse:collapse;table-layout:fixed}
+  #print-root thead tr{background:#1a6b6b;color:white}
+  #print-root th{padding:7px 8px;text-align:left;font-size:10px;text-transform:uppercase;letter-spacing:.4px;font-weight:600;overflow:hidden}
+  #print-root th:last-child{text-align:right}
+  #print-root td{padding:7px 8px;border-bottom:1px solid #eee;font-size:11px;vertical-align:top;overflow-wrap:break-word;word-wrap:break-word}
+  #print-root td:last-child{text-align:right;white-space:nowrap}
+  #print-root td:first-child{font-size:9px;color:#555;word-break:break-all}
+  #print-root .total-row{background:#e8f4f4}
+  #print-root .total-row td{font-size:13px;font-weight:700;color:#1a6b6b;padding:10px 8px;border:none}
+  #print-root .payment-block{margin-top:20px;background:#1a6b6b;color:white;border-radius:6px;padding:10px 14px;font-size:10px}
+  #print-root .pb-title{font-weight:700;font-size:11px;margin-bottom:4px}
+  #print-root .pb-row{display:flex;gap:20px;flex-wrap:wrap;margin-bottom:3px}
+  #print-root .pb-sub{font-size:10px;opacity:.85}
   @media print{
-    body{margin:0;-webkit-print-color-adjust:exact;print-color-adjust:exact}
-    @page{margin:10mm 12mm;size:A4}
-    .page-wrap{padding:0}
-    thead{display:table-header-group}
-    tr{page-break-inside:avoid}
-    .payment-block{page-break-inside:avoid}
-  }
-  </style></head><body>
-  <div class="page-wrap">
+    #print-root .page-wrap{padding:0}
+    #print-root thead{display:table-header-group}
+    #print-root tr{page-break-inside:avoid}
+    #print-root .payment-block{page-break-inside:avoid}
+  }`;
+
+  const markup=`<div class="page-wrap">
     <div class="header">
       <div class="provider-details">
         <div class="company">${meta.provider.company}</div>
@@ -1350,32 +1328,29 @@ function generatePDF(){
       <tfoot><tr class="total-row"><td colspan="4" style="text-align:right">Total</td><td>${fmt(total)}</td></tr></tfoot>
     </table>
     ${paymentSection}
-  </div>
-  </body></html>`;
+  </div>`;
 
-  // Use Blob URL + hidden iframe so popup blockers can't interfere,
-  // and print() only fires once the document is fully loaded.
-  const blob=new Blob([html],{type:'text/html'});
-  const url=URL.createObjectURL(blob);
-  let frame=document.getElementById('_inv_print_frame');
-  if(frame) frame.remove();
-  frame=document.createElement('iframe');
-  frame.id='_inv_print_frame';
-  frame.style.cssText='position:fixed;top:-9999px;left:-9999px;width:0;height:0;border:none';
-  frame.src=url;
-  frame.onload=function(){
-    try{
-      frame.contentWindow.focus();
-      frame.contentWindow.print();
-    } catch(err){
-      // Fallback: open in new tab if iframe print is blocked (e.g. iOS)
-      window.open(url,'_blank');
-    }
-    setTimeout(()=>{ frame.remove(); URL.revokeObjectURL(url); },60000);
+  // Print from the page itself. The old hidden zero-size iframe / blob-URL route is
+  // unreliable (blank or silent no-op on iOS and in home-screen apps), so the invoice is
+  // rendered into #print-root and the print stylesheet hides everything else.
+  const root=document.getElementById('print-root');
+  root.innerHTML='<style>'+css+'</style>'+markup;
+  const oldTitle=document.title;
+  document.title=meta.number;           // browsers use the title as the saved PDF filename
+  document.body.classList.add('printing');
+  let cleaned=false;
+  const cleanup=()=>{
+    if(cleaned) return; cleaned=true;
+    document.body.classList.remove('printing');
+    document.title=oldTitle;
+    window.removeEventListener('afterprint',cleanup);
   };
-  document.body.appendChild(frame);
+  window.addEventListener('afterprint',cleanup);
+  setTimeout(()=>{ window.print(); },150);
+  setTimeout(cleanup,120000);           // fallback where afterprint never fires
 }
 
+let currentExpFilter='all';
 function filteredExpenses(filter){
   filter=filter||currentExpFilter;
   const now=new Date();
